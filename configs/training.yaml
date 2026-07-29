@@ -1,0 +1,117 @@
+# =============================================================================
+# SignBridge – Training Configuration
+# configs/training.yaml
+#
+# Single source of truth for all training hyperparameters.
+# This file is read exclusively via signbridge.utils.config_utils.load_yaml_config.
+# Do NOT hardcode any of these values inside Python source files.
+#
+# Target experiment : Phase 3.2 – MobileNetV3 on ASL Alphabet (29 classes)
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# General
+# -----------------------------------------------------------------------------
+general:
+  project_name: "SignBridge"
+  experiment_name: "mobilenetv3_asl_baseline"
+  random_seed: 42           # Fixed seed for reproducibility across runs
+  # Device auto-detection order: cuda → mps → cpu
+  # Override with "cuda", "mps", or "cpu" to force a specific device.
+  device: "auto"
+  # AMP (Automatic Mixed Precision) – significant speedup on CUDA GPUs.
+  # Set to false when training on CPU (no performance benefit; overhead only).
+  mixed_precision: false
+  # Ensures fully deterministic results (may slightly reduce throughput on GPU).
+  deterministic: true
+  # torch.backends.cudnn.benchmark: speeds up conv on fixed input sizes.
+  # Only effective when device = cuda. Has no effect on CPU.
+  benchmark: false
+
+# -----------------------------------------------------------------------------
+# Training loop
+# -----------------------------------------------------------------------------
+training:
+  epochs: 25                     # Conservative first run; extend after validation
+  learning_rate: 0.001           # Standard AdamW starting LR for transfer learning
+  optimizer: "adamw"             # AdamW: Adam + decoupled weight decay (superior to Adam for fine-tuning)
+  weight_decay: 0.0001           # L2 regularisation coefficient (decoupled in AdamW)
+  # momentum is only applicable when optimizer = "sgd"
+  momentum: 0.9
+  gradient_clipping: 1.0         # Max gradient norm; prevents exploding gradients
+  early_stopping_patience: 5    # Stop if val_loss does not improve for 5 consecutive epochs
+  label_smoothing: 0.1           # Reduces overconfidence; helps generalisation on imbalanced data
+
+# -----------------------------------------------------------------------------
+# Learning-rate scheduler
+# -----------------------------------------------------------------------------
+scheduler:
+  name: "ReduceLROnPlateau"      # Reduce LR when validation loss plateaus
+  mode: "min"                    # Monitor the validation loss (minimise)
+  factor: 0.5                    # Multiply LR by 0.5 on plateau (less aggressive than 0.1)
+  patience: 3                    # Epochs to wait before reducing LR
+  min_lr: 0.000001               # Lower bound on the learning rate
+  verbose: true                  # Log LR reduction events
+
+# -----------------------------------------------------------------------------
+# DataLoader
+# -----------------------------------------------------------------------------
+dataloader:
+  batch_size: 32                 # Fits comfortably in CPU RAM; increase if GPU VRAM permits
+  num_workers: 0                 # Changed to 0 to avoid Windows multiprocessing deadlock
+  pin_memory: false              # Only beneficial with CUDA GPU; leave false for CPU training
+  persistent_workers: false      # Disabled since num_workers is 0
+  shuffle: true                  # Shuffle training data each epoch
+  drop_last: false               # Keep the last incomplete batch (important for small datasets)
+
+# -----------------------------------------------------------------------------
+# Image preprocessing
+# -----------------------------------------------------------------------------
+image:
+  image_size: 224                # MobileNetV3 standard input resolution (224 × 224)
+  interpolation: "bilinear"      # Resize interpolation method
+  # ImageNet mean & std – appropriate for pretrained MobileNetV3 weights
+  normalization_mean: [0.485, 0.456, 0.406]
+  normalization_std: [0.229, 0.224, 0.225]
+
+# -----------------------------------------------------------------------------
+# Data augmentation (training only)
+# -----------------------------------------------------------------------------
+augmentation:
+  enabled: true
+  horizontal_flip: true          # p = 0.5 – sign language is laterally asymmetric; keep enabled
+  random_rotation_degrees: 10    # ±10° rotation to handle slight camera tilt
+  color_jitter:
+    brightness: 0.2
+    contrast: 0.2
+    saturation: 0.1
+    hue: 0.0                     # Hue shift not appropriate for skin-tone-sensitive data
+  random_erasing: false          # Disabled for first baseline run
+
+# -----------------------------------------------------------------------------
+# Model
+# -----------------------------------------------------------------------------
+model:
+  name: "mobilenetv3_small"      # Lightweight variant – fast convergence on alphabet datasets
+  num_classes: 29                # ASL Alphabet: 29 classes (A-Z + del + nothing + space)
+  pretrained: true               # Use ImageNet pretrained weights for transfer learning
+  freeze_backbone: false         # Fine-tune entire network (recommended for first experiment)
+
+# -----------------------------------------------------------------------------
+# Checkpoint / saving
+# -----------------------------------------------------------------------------
+checkpoint:
+  save_best_only: true           # Only persist model when val_accuracy improves
+  save_last: true                # Also save the most recent epoch as a safety checkpoint
+  checkpoint_frequency: 5        # Save a numbered checkpoint every N epochs (0 = disabled)
+  checkpoint_dir: "saved_models/mobilenetv3_asl"
+
+# -----------------------------------------------------------------------------
+# Logging & TensorBoard
+# -----------------------------------------------------------------------------
+logging:
+  tensorboard_enabled: true
+  tensorboard_dir: "logs/tensorboard/mobilenetv3_asl"
+  log_interval: 10               # Log training metrics every N batches
+  save_training_history: true    # Persist loss/accuracy CSV alongside checkpoints
+  history_file: "outputs/reports/training_history_mobilenetv3_asl.csv"

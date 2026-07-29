@@ -1,0 +1,4 @@
+level: "INFO"
+format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+file: "logs/signbridge.log"
+console: true

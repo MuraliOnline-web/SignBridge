@@ -1,0 +1,45 @@
+# ==============================================================================
+# SignBridge Dataset Configuration Template
+# ==============================================================================
+# Instructions:
+# 1. DO NOT modify this file directly unless you are updating the template.
+# 2. Copy this file to dataset.yaml:
+#    cp configs/dataset.example.yaml configs/dataset.yaml
+# 3. Update the 'path' fields below to match where your datasets are stored.
+#    You can use absolute paths or paths relative to the project root.
+# ==============================================================================
+
+asl:
+  path: "data/raw/asl"
+  type: "image"
+
+isl_alphabet:
+  path: "data/raw/isl_alphabet"
+  type: "image"
+
+wlasl:
+  path: "data/raw/wlasl"
+  type: "video"
+
+isl_csltr:
+  path: "data/raw/isl_csltr"
+  type: "image"
+
+preprocessing:
+  image_size: [224, 224]
+  normalize: true
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+
+dataloader:
+  batch_size: 32
+  num_workers: 2
+  pin_memory: true
+  persistent_workers: true
+  train_split: 0.8
+  val_split: 0.1
+  test_split: 0.1
+
+dynamic:
+  max_seq_length: 30
+  num_frames: 30
