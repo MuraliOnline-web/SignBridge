@@ -1,2 +1,2 @@
-from .evaluator import ModelEvaluator
-from .metrics import AdvancedMetrics
+from .evaluator import evaluate_model
+from .reporter import TrainingReporter

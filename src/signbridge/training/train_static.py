@@ -1,236 +1,106 @@
-"""
-train_static.py
-
-Executes the static model training pipeline for SignBridge.
-Fully compatible with configs/training.yaml.
-Handles training, validation, checkpointing, and evaluation.
-"""
-
-from __future__ import annotations
-
-import csv
-import json
-import logging
-import random
 import time
+import json
+import csv
 from pathlib import Path
-from typing import Any, Dict
-
-import matplotlib.pyplot as plt
-import numpy as np
-import seaborn as sns
+from datetime import datetime
 import torch
-from sklearn.metrics import classification_report, confusion_matrix
+import torch.nn as nn
+from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
+import numpy as np
+from tqdm import tqdm
+from sklearn.metrics import classification_report
+import os
 
-from signbridge.constants import CONFIG_DIR
-from signbridge.data.dataset import DataLoaderWrapper, StaticSignDataset
 from signbridge.logger import setup_logger
-from signbridge.models.static.mobilenetv3 import MobileNetV3FeatureExtractor
-from signbridge.training.callbacks import CheckpointManager, EarlyStopping
-from signbridge.training.losses import LossFactory
+from signbridge.training.callbacks import EarlyStopping, CheckpointManager
 from signbridge.training.metrics import MetricsCalculator
-from signbridge.training.optimizer import OptimizerFactory
-from signbridge.training.scheduler import SchedulerFactory
-from signbridge.utils.config_utils import load_yaml_config
+from signbridge.evaluation.evaluator import evaluate_model
+from signbridge.evaluation.metrics import plot_confusion_matrix, plot_curves
+from signbridge.evaluation.reporter import TrainingReporter
 
 logger = setup_logger(__name__)
 
+def count_parameters(model):
+    total = sum(p.numel() for p in model.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return total, trainable
 
-def set_seed(seed: int, deterministic: bool = True) -> None:
-    """Set random seed for reproducibility."""
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    if deterministic:
-        torch.use_deterministic_algorithms(True, warn_only=True)
-
-
-def plot_curves(history: list[dict], output_dir: Path) -> None:
-    """Generate and save training curves."""
-    output_dir.mkdir(parents=True, exist_ok=True)
+def run_training_static(
+    model: nn.Module, 
+    train_loader: DataLoader, 
+    val_loader: DataLoader, 
+    test_loader: DataLoader, 
+    optimizer: torch.optim.Optimizer, 
+    scheduler, 
+    loss_fn: nn.Module, 
+    device: torch.device, 
+    config: dict, 
+    dataset_name: str,
+    model_name: str,
+    classes: list
+):
+    """Executes the interactive static training loop with live terminal monitoring."""
     
-    epochs = [x["epoch"] for x in history]
-    train_loss = [x["train_loss"] for x in history]
-    val_loss = [x["val_loss"] for x in history]
-    train_acc = [x["train_acc"] for x in history]
-    val_acc = [x["val_acc"] for x in history]
-    lr = [x["learning_rate"] for x in history]
-
-    # Loss Curve
-    plt.figure()
-    plt.plot(epochs, train_loss, label="Train Loss")
-    plt.plot(epochs, val_loss, label="Val Loss")
-    plt.xlabel("Epoch")
-    plt.ylabel("Loss")
-    plt.title("Training and Validation Loss")
-    plt.legend()
-    plt.savefig(output_dir / "loss_curve.png")
-    plt.close()
-
-    # Accuracy Curve
-    plt.figure()
-    plt.plot(epochs, train_acc, label="Train Acc")
-    plt.plot(epochs, val_acc, label="Val Acc")
-    plt.xlabel("Epoch")
-    plt.ylabel("Accuracy")
-    plt.title("Training and Validation Accuracy")
-    plt.legend()
-    plt.savefig(output_dir / "accuracy_curve.png")
-    plt.close()
-
-    # Learning Rate Curve
-    plt.figure()
-    plt.plot(epochs, lr, label="Learning Rate", color='g')
-    plt.xlabel("Epoch")
-    plt.ylabel("Learning Rate")
-    plt.title("Learning Rate Schedule")
-    plt.legend()
-    plt.savefig(output_dir / "lr_curve.png")
-    plt.close()
-
-
-def plot_confusion_matrix(y_true: np.ndarray, y_pred: np.ndarray, classes: list[str], output_dir: Path) -> None:
-    """Generate and save confusion matrix."""
-    cm = confusion_matrix(y_true, y_pred)
-    plt.figure(figsize=(12, 10))
-    sns.heatmap(cm, annot=False, cmap="Blues", xticklabels=classes, yticklabels=classes)
-    plt.xlabel("Predicted")
-    plt.ylabel("True")
-    plt.title("Confusion Matrix")
-    plt.tight_layout()
-    plt.savefig(output_dir / "confusion_matrix.png")
-    plt.close()
-
-    # Per-class accuracy
-    per_class_acc = cm.diagonal() / cm.sum(axis=1)
-    plt.figure(figsize=(12, 6))
-    plt.bar(classes, per_class_acc)
-    plt.xticks(rotation=90)
-    plt.xlabel("Class")
-    plt.ylabel("Accuracy")
-    plt.title("Per-Class Accuracy")
-    plt.tight_layout()
-    plt.savefig(output_dir / "per_class_accuracy.png")
-    plt.close()
-
-
-def evaluate_model(model: torch.nn.Module, data_loader: torch.utils.data.DataLoader, device: torch.device, loss_fn: torch.nn.Module) -> dict:
-    """Evaluate the model on a dataloader."""
-    model.eval()
-    total_loss = 0.0
-    all_preds = []
-    all_targets = []
-
-    with torch.no_grad():
-        for x, y in data_loader:
-            x, y = x.to(device), y.to(device)
-            logits = model(x)
-            loss = loss_fn(logits, y)
-            total_loss += loss.item()
-            
-            preds = torch.argmax(logits, dim=1)
-            all_preds.extend(preds.cpu().numpy())
-            all_targets.extend(y.cpu().numpy())
-
-    avg_loss = total_loss / len(data_loader)
-    metrics = MetricsCalculator.calculate(np.array(all_targets), np.array(all_preds))
-    metrics["loss"] = avg_loss
-    return metrics, np.array(all_targets), np.array(all_preds)
-
-
-def run_training_static(config: dict) -> None:
-    """Execute the full static training pipeline."""
-    logger.info("Initializing Static Model Training Pipeline...")
-
-    # Configuration parsing
-    gen_cfg = config.get("general", {})
+    # ---------------------------------------------------------
+    # Configuration Setup
+    # ---------------------------------------------------------
     train_cfg = config.get("training", {})
-    dl_cfg = config.get("dataloader", {})
-    img_cfg = config.get("image", {})
+    ckpt_cfg = config.get("checkpointing", {})
     log_cfg = config.get("logging", {})
-    ckpt_cfg = config.get("checkpoint", {})
-
-    # Seed
-    set_seed(gen_cfg.get("random_seed", 42), gen_cfg.get("deterministic", True))
-
-    # Device
-    device_cfg = gen_cfg.get("device", "auto")
-    if device_cfg == "auto":
-        if torch.cuda.is_available():
-            device = torch.device("cuda")
-        elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            device = torch.device("mps")
-        else:
-            device = torch.device("cpu")
-    else:
-        device = torch.device(device_cfg)
-    logger.info(f"Using device: {device}")
-
-    # Dataset & DataLoader
-    dataset_yaml = load_yaml_config(CONFIG_DIR / "dataset.yaml")
-    asl_path = Path(dataset_yaml["asl"]["path"])
+    gen_cfg = config.get("general", {})
     
-    img_size = img_cfg.get("image_size", 224)
-    logger.info(f"Loading ASL dataset from {asl_path}...")
+    epochs = train_cfg.get("epochs", 35)
+    clip_val = train_cfg.get("gradient_clipping", 1.0)
+    batch_size = train_loader.batch_size
     
-    full_dataset = StaticSignDataset(
-        root_dir=asl_path,
-        training=True,
-        image_size=(img_size, img_size)
-    )
-    
-    train_loader, val_loader, test_loader = DataLoaderWrapper.get_loaders(
-        full_dataset,
-        batch_size=dl_cfg.get("batch_size", 32),
-        num_workers=dl_cfg.get("num_workers", 4),
-        pin_memory=dl_cfg.get("pin_memory", False),
-        persistent_workers=dl_cfg.get("persistent_workers", True)
-    )
-
-    # Model
-    model = MobileNetV3FeatureExtractor(
-        num_classes=config.get("model", {}).get("num_classes", 29),
-        pretrained=config.get("model", {}).get("pretrained", True)
-    ).to(device)
-    
-    # Optimizer, Loss, Scheduler
-    optimizer = OptimizerFactory.get_optimizer(model.parameters(), train_cfg)
-    loss_fn = LossFactory.get_loss("crossentropy", train_cfg)
-    scheduler = SchedulerFactory.get_scheduler(optimizer, config.get("scheduler", {}))
-    
-    # Callbacks
     early_stopping = EarlyStopping(
-        patience=train_cfg.get("early_stopping_patience", 5)
+        patience=train_cfg.get("early_stopping_patience", 5),
+        min_delta=train_cfg.get("min_delta", 0.0)
     )
-    checkpoint_dir = Path(ckpt_cfg.get("checkpoint_dir", "saved_models/static/mobilenetv3"))
+    
+    checkpoint_dir = Path(ckpt_cfg.get("save_dir", f"saved_models/static/{model_name}"))
     checkpoint_manager = CheckpointManager(checkpoint_dir)
     
-    # Logging
-    tb_dir = Path(log_cfg.get("tensorboard_dir", "logs/tensorboard/mobilenetv3_asl"))
+    tb_dir = Path(log_cfg.get("tensorboard_dir", f"logs/tensorboard/{model_name}_{dataset_name}"))
     tb_dir.mkdir(parents=True, exist_ok=True)
     writer = SummaryWriter(log_dir=str(tb_dir))
     
-    history_file = Path(log_cfg.get("history_file", "outputs/reports/training_history.csv"))
-    history_file.parent.mkdir(parents=True, exist_ok=True)
-    history = []
-    
-    # AMP
     use_amp = gen_cfg.get("mixed_precision", False) and device.type == "cuda"
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
-
-    epochs = train_cfg.get("epochs", 25)
-    clip_val = train_cfg.get("gradient_clipping", 1.0)
     
+    total_params, trainable_params = count_parameters(model)
+    model_size_mb = total_params * 4 / (1024 ** 2)
+
+    # ---------------------------------------------------------
+    # Resume Checkpoint Logic
+    # ---------------------------------------------------------
     start_epoch = 1
     best_val_acc = 0.0
     best_epoch = 0
-
     last_model_path = checkpoint_dir / "last_model.pth"
+
+    print("\n" + "="*60)
+    print("TRAINING HEADER")
+    print("="*60)
+    print(f"Model: {model_name}")
+    print(f"Dataset: {dataset_name}")
+    print(f"Number of Classes: {len(classes)}")
+    print(f"Epochs: {epochs}")
+    print(f"Batch Size: {batch_size}")
+    print(f"Optimizer: {type(optimizer).__name__}")
+    print(f"Scheduler: {type(scheduler).__name__}")
+    print(f"Loss Function: {type(loss_fn).__name__}")
+    print(f"Device: {device}")
+    print(f"Train Samples: {len(train_loader.dataset)}")
+    print(f"Validation Samples: {len(val_loader.dataset)}")
+    print(f"Test Samples: {len(test_loader.dataset)}")
+    print(f"Total Parameters: {total_params:,}")
+    print(f"Trainable Parameters: {trainable_params:,}")
+    print("-" * 60 + "\n")
+
     if last_model_path.exists():
-        logger.info(f"Found checkpoint at {last_model_path}. Resuming training...")
+        print(f"Loading checkpoint from {last_model_path}...")
         checkpoint = torch.load(last_model_path, map_location=device)
         model.load_state_dict(checkpoint["model_state"])
         optimizer.load_state_dict(checkpoint["optimizer_state"])
@@ -238,30 +108,40 @@ def run_training_static(config: dict) -> None:
         start_epoch = checkpoint["epoch"] + 1
         best_val_acc = checkpoint.get("val_acc", 0.0)
         best_epoch = checkpoint.get("best_epoch", checkpoint["epoch"])
-        logger.info(f"Resumed from epoch {checkpoint['epoch']} with best_val_acc={best_val_acc:.4f}")
-    
-    logger.info(f"Starting training for {epochs} epochs...")
-    start_time = time.time()
+        print(f"Resuming from Epoch {checkpoint['epoch']} with best_val_acc={best_val_acc:.4f}\n")
 
+    print("Starting Training...")
+    start_time = time.time()
+    history = []
+
+    # ---------------------------------------------------------
+    # Training Loop
+    # ---------------------------------------------------------
     for epoch in range(start_epoch, epochs + 1):
         epoch_start = time.time()
         
-        # Training Phase
+        # Train
         model.train()
         train_loss = 0.0
-        train_preds, train_targets = [], []
+        correct = 0
+        total = 0
         
-        for batch_idx, (x, y) in enumerate(train_loader):
+        print(f"\nEpoch {epoch}/{epochs}")
+        print("Train:")
+        
+        # Interactive tqdm progress bar
+        pbar = tqdm(train_loader, total=len(train_loader), desc="Batch Progress", unit="batch", 
+                    bar_format="{desc}: {percentage:3.0f}%|{bar}| {n_fmt}/{total_fmt} batches [Elapsed: {elapsed} < ETA: {remaining}, Speed: {rate_fmt}]")
+        
+        for batch_idx, (x, y) in enumerate(pbar):
             x, y = x.to(device), y.to(device)
             
             optimizer.zero_grad()
-            
             with torch.cuda.amp.autocast(enabled=use_amp):
                 logits = model(x)
                 loss = loss_fn(logits, y)
                 
             scaler.scale(loss).backward()
-            
             if clip_val > 0.0:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), clip_val)
@@ -269,144 +149,194 @@ def run_training_static(config: dict) -> None:
             scaler.step(optimizer)
             scaler.update()
             
-            train_loss += loss.item()
-            preds = torch.argmax(logits, dim=1)
-            train_preds.extend(preds.cpu().numpy())
-            train_targets.extend(y.cpu().numpy())
+            batch_loss = loss.item()
+            train_loss += batch_loss
             
-        train_metrics = MetricsCalculator.calculate(np.array(train_targets), np.array(train_preds))
+            preds = torch.argmax(logits, dim=1)
+            correct += (preds == y).sum().item()
+            total += y.size(0)
+            
+            run_loss = train_loss / (batch_idx + 1)
+            run_acc = (correct / total) * 100
+            
+            # Live Metrics
+            pbar.set_postfix({
+                "Batch Loss": f"{batch_loss:.4f}",
+                "Running Loss": f"{run_loss:.4f}",
+                "Running Accuracy": f"{run_acc:.2f}%"
+            })
+            
         avg_train_loss = train_loss / len(train_loader)
+        train_acc = correct / total
         
-        # Validation Phase
+        print("Evaluating...")
         val_metrics, _, _ = evaluate_model(model, val_loader, device, loss_fn)
         
-        # Scheduler step
+        # Scheduler
+        old_lr = optimizer.param_groups[0]['lr']
         if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
             scheduler.step(val_metrics["loss"])
         else:
             scheduler.step()
-            
-        current_lr = optimizer.param_groups[0]['lr']
+        new_lr = optimizer.param_groups[0]['lr']
+        
         epoch_dur = time.time() - epoch_start
+        total_elapsed = time.time() - start_time
+        avg_epoch_time = total_elapsed / (epoch - start_epoch + 1)
+        eta_secs = avg_epoch_time * (epochs - epoch)
         
-        logger.info(f"Epoch {epoch:03d}/{epochs:03d} | "
-                    f"Train Loss: {avg_train_loss:.4f} Acc: {train_metrics['accuracy']:.4f} | "
-                    f"Val Loss: {val_metrics['loss']:.4f} Acc: {val_metrics['accuracy']:.4f} | "
-                    f"LR: {current_lr:.6f} | Time: {epoch_dur:.1f}s")
-                    
-        # Tensorboard
-        writer.add_scalar("Loss/train", avg_train_loss, epoch)
-        writer.add_scalar("Loss/val", val_metrics["loss"], epoch)
-        writer.add_scalar("Accuracy/train", train_metrics["accuracy"], epoch)
-        writer.add_scalar("Accuracy/val", val_metrics["accuracy"], epoch)
-        writer.add_scalar("Learning_Rate", current_lr, epoch)
+        print("\n" + "-"*60)
+        print(f"Epoch {epoch}/{epochs} Completed")
+        print(f"Training Loss:         {avg_train_loss:.4f}")
+        print(f"Training Accuracy:     {train_acc * 100:.2f}%")
+        print(f"Validation Loss:       {val_metrics['loss']:.4f}")
+        print(f"Validation Accuracy:   {val_metrics['accuracy'] * 100:.2f}%")
+        print(f"Learning Rate:         {new_lr:.6f}")
+        print(f"Epoch Time:            {epoch_dur:.1f}s")
+        print(f"Total Elapsed Time:    {total_elapsed/60:.1f}m")
+        print(f"Estimated Remaining:   {eta_secs/60:.1f}m")
         
-        # History
-        epoch_data = {
-            "epoch": epoch,
-            "train_loss": avg_train_loss,
-            "train_acc": train_metrics["accuracy"],
-            "val_loss": val_metrics["loss"],
-            "val_acc": val_metrics["accuracy"],
-            "learning_rate": current_lr,
-            "time": epoch_dur
-        }
-        history.append(epoch_data)
-        
+        if new_lr < old_lr:
+            print(f"\nLearning Rate Reduced")
+            print(f"Old LR: {old_lr:.6f} | New LR: {new_lr:.6f}")
+
         # Checkpointing
         state = {
             "epoch": epoch,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict(),
-            "val_acc": val_metrics["accuracy"]
+            "val_acc": val_metrics["accuracy"],
+            "best_epoch": best_epoch
         }
         
+        print("\n? Saving checkpoint...")
         if ckpt_cfg.get("save_last", True):
             checkpoint_manager.save_checkpoint(state, "last_model.pth")
+            print("? Last Checkpoint Saved")
             
         if val_metrics["accuracy"] > best_val_acc:
             best_val_acc = val_metrics["accuracy"]
             best_epoch = epoch
             if ckpt_cfg.get("save_best_only", True):
                 checkpoint_manager.save_checkpoint(state, "best_model.pth")
+                print("? Best Model Updated")
                 
-        freq = ckpt_cfg.get("checkpoint_frequency", 5)
-        if freq > 0 and epoch % freq == 0:
-            checkpoint_manager.save_checkpoint(state, f"checkpoint_ep{epoch}.pth")
-            
+        print(f"Best Validation Accuracy: {best_val_acc * 100:.2f}%")
+        
+        # Tensorboard
+        writer.add_scalar("Loss/train", avg_train_loss, epoch)
+        writer.add_scalar("Loss/val", val_metrics["loss"], epoch)
+        writer.add_scalar("Accuracy/train", train_acc, epoch)
+        writer.add_scalar("Accuracy/val", val_metrics["accuracy"], epoch)
+        writer.add_scalar("Learning_Rate", new_lr, epoch)
+        
+        history.append({
+            "epoch": epoch, "train_loss": avg_train_loss, "train_acc": train_acc,
+            "val_loss": val_metrics["loss"], "val_acc": val_metrics["accuracy"],
+            "learning_rate": new_lr, "time": epoch_dur
+        })
+        
         # Early stopping
         early_stopping(val_metrics["loss"])
         if early_stopping.early_stop:
-            logger.info(f"Early stopping triggered at epoch {epoch}")
+            print(f"\nEarlyStopping Counter: {early_stopping.counter}")
+            print(f"EarlyStopping Triggered! Patience reached.")
             break
-            
+        else:
+            patience_rem = early_stopping.patience - early_stopping.counter
+            if early_stopping.counter == 0:
+                print("EarlyStopping Reset")
+            else:
+                print(f"EarlyStopping Counter: {early_stopping.counter} | Patience Remaining: {patience_rem}")
+        print("-" * 60 + "\n")
+
     writer.close()
     
-    # Save History CSV
-    if log_cfg.get("save_training_history", True):
-        with open(history_file, mode="w", newline="") as f:
-            writer_csv = csv.DictWriter(f, fieldnames=history[0].keys())
-            writer_csv.writeheader()
-            writer_csv.writerows(history)
-            
-    # Plotting
-    fig_dir = Path("outputs/figures")
-    plot_curves(history, fig_dir)
-    
-    # -----------------------------------------------------------------
-    # Final Evaluation on Test Set
-    # -----------------------------------------------------------------
-    logger.info("Evaluating Best Model on Test Set...")
+    print("\nTraining Finished.")
+    print("Loading Best Model for Final Evaluation...")
     best_model_path = checkpoint_dir / "best_model.pth"
     if best_model_path.exists():
         checkpoint = torch.load(best_model_path, map_location=device)
         model.load_state_dict(checkpoint["model_state"])
-        logger.info(f"Loaded best model from epoch {checkpoint['epoch']}")
+        print(f"? Loaded best model from epoch {checkpoint['epoch']}")
     
+    print("Evaluating Best Model on Test Set...")
     test_metrics, test_targets, test_preds = evaluate_model(model, test_loader, device, loss_fn)
     
-    classes = full_dataset.classes
+    # Generate charts
+    fig_dir = Path(f"outputs/figures/{model_name}_{dataset_name}")
+    fig_dir.mkdir(parents=True, exist_ok=True)
     plot_confusion_matrix(test_targets, test_preds, classes, fig_dir)
+    plot_curves(history, fig_dir)
     
-    clf_report = classification_report(test_targets, test_preds, target_names=classes)
+    clf_report = classification_report(test_targets, test_preds, labels=range(len(classes)), target_names=classes, zero_division=0)
     
-    with open("outputs/reports/classification_report.txt", "w") as f:
+    report_dir = Path("outputs/reports")
+    report_dir.mkdir(parents=True, exist_ok=True)
+    with open(report_dir / f"classification_report_{model_name}.txt", "w") as f:
         f.write(clf_report)
-        
-    with open("outputs/reports/metrics.json", "w") as f:
+    with open(report_dir / f"metrics_{model_name}.json", "w") as f:
         json.dump(test_metrics, f, indent=4)
         
     total_time = time.time() - start_time
+    avg_epoch_time = total_time / len(history) if history else 0
     
-    # Generate Training Report
-    report_content = f"""# MobileNetV3 Training Report
-
-## Configuration
-- Dataset: ASL Alphabet
-- Epochs completed: {epoch}
-- Best Epoch: {best_epoch}
-- Total Time: {total_time:.2f} seconds
-- Hardware: {device}
-
-## Performance
-- Best Validation Accuracy: {best_val_acc:.4f}
-- Test Loss: {test_metrics['loss']:.4f}
-- Test Accuracy: {test_metrics['accuracy']:.4f}
-- Test Precision: {test_metrics['precision']:.4f}
-- Test Recall: {test_metrics['recall']:.4f}
-- Test F1 Score: {test_metrics['f1_score']:.4f}
-
-## Model Summary
-- Total Parameters: {sum(p.numel() for p in model.parameters()):,}
-- Trainable Parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}
-
-## Checkpoints & Logs
-- Best Checkpoint: `{checkpoint_dir / "best_model.pth"}`
-- TensorBoard Logs: `{tb_dir}`
-- Figures saved in: `{fig_dir}`
-"""
-    with open("outputs/reports/training_report.md", "w") as f:
-        f.write(report_content)
-        
-    logger.info("Training and Evaluation complete. All outputs generated.")
+    # ---------------------------------------------------------
+    # Automated Summary Reporting
+    # ---------------------------------------------------------
+    print("\n" + "="*60)
+    print("TRAINING COMPLETION SUMMARY")
+    print("="*60)
+    print(f"? Best Epoch: {best_epoch}")
+    print(f"? Best Validation Accuracy: {best_val_acc*100:.2f}%")
+    print(f"? Test Accuracy: {test_metrics['accuracy']*100:.2f}%")
+    print(f"? Precision: {test_metrics['precision']*100:.2f}%")
+    print(f"? Recall: {test_metrics['recall']*100:.2f}%")
+    print(f"? F1 Score: {test_metrics['f1_score']*100:.2f}%")
+    print(f"? Total Training Time: {total_time/3600:.2f}h")
+    print(f"? Model Size: {model_size_mb:.2f} MB")
+    print(f"? Number of Parameters: {total_params:,}")
+    print(f"? Checkpoint Location: {best_model_path}")
+    print(f"? TensorBoard Log Location: {tb_dir}")
+    print(f"? Report Location: {report_dir}")
+    print("="*60 + "\n")
+    
+    reporter = TrainingReporter(output_dir=str(report_dir))
+    reporter.append_record({
+        "Model": model_name,
+        "Dataset": dataset_name,
+        "Task": "Static Sign Classification",
+        "Number of Classes": len(classes),
+        "Epochs Configured": epochs,
+        "Epochs Completed": len(history),
+        "Best Epoch": best_epoch,
+        "Best Validation Accuracy": f"{best_val_acc*100:.2f}%",
+        "Best Validation Loss": min(h["val_loss"] for h in history) if history else 0.0,
+        "Test Accuracy": f"{test_metrics['accuracy']*100:.2f}%",
+        "Precision": f"{test_metrics['precision']*100:.2f}%",
+        "Recall": f"{test_metrics['recall']*100:.2f}%",
+        "F1 Score": f"{test_metrics['f1_score']*100:.2f}%",
+        "Training Loss": history[-1]["train_loss"] if history else 0.0,
+        "Test Loss": test_metrics["loss"],
+        "Total Parameters": total_params,
+        "Trainable Parameters": trainable_params,
+        "Model Size (MB)": f"{model_size_mb:.2f}",
+        "Optimizer": type(optimizer).__name__,
+        "Scheduler": type(scheduler).__name__,
+        "Learning Rate": train_cfg.get("learning_rate", 0.001),
+        "Batch Size": batch_size,
+        "Image Size": "224x224",
+        "Training Device": str(device).upper(),
+        "Training Time": f"{total_time/3600:.2f}h",
+        "Average Epoch Time": f"{avg_epoch_time:.2f}s",
+        "Checkpoint Path": str(best_model_path),
+        "TensorBoard Log Path": str(tb_dir),
+        "Training Report Path": str(report_dir / f"training_report_{model_name}.md"),
+        "Training Date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "Git Commit SHA": os.popen("git rev-parse --short HEAD").read().strip() if os.path.exists(".git") else "N/A",
+        "Training Status": "Completed"
+    })
+    
+    print("? training_summary.csv updated.")
+    print("? training_summary.md updated.")
