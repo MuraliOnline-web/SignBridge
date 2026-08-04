@@ -211,6 +211,46 @@ A fully modular training infrastructure driven entirely by `configs/training.yam
 - **TensorBoard Logging:** Captures rich scalar metrics during execution.
 - **Evaluation:** Evaluates the final best checkpoint against a hold-out test set.
 
+### Experiment Manager & Checkpoint Isolation
+
+> [!IMPORTANT]
+> Every training run automatically creates a **unique, timestamped experiment directory**. Checkpoints from previous runs are **never overwritten**.
+
+```
+saved_models/
+└── static/
+    └── EfficientNetB0/
+        ├── run_20260801_143022/       ← Previous run (preserved)
+        │   ├── best_model.pth
+        │   ├── last_model.pth
+        │   ├── metrics.json
+        │   ├── history.csv
+        │   ├── training_config.yaml   ← Frozen config snapshot
+        │   └── tensorboard/
+        └── run_20260804_191500/       ← New training run
+            ├── best_model.pth
+            ├── last_model.pth
+            ├── metrics.json
+            ├── history.csv
+            ├── training_config.yaml
+            └── tensorboard/
+```
+
+**Key Design Decisions:**
+- **No Checkpoint Collisions:** Each run is fully isolated in its own directory.
+- **Scoped Resume:** Resume training only operates within the selected experiment directory.
+- **Config Snapshots:** Every run saves a frozen copy of `training.yaml` for reproducibility.
+- **Experiment Tracking:** The training summary CSV records the experiment ID and directory path for each run.
+
+**Resuming a Specific Experiment:**
+```yaml
+# In configs/training.yaml
+checkpointing:
+  resume_experiment_id: "run_20260804_191500"  # Resume this specific run
+  # Or use "latest" to auto-resume the most recent run
+  # Or set to null for a fresh run
+```
+
 ---
 
 ## 14. MobileNetV3 Experiment

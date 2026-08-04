@@ -177,11 +177,12 @@ num_classes     = get("model", "num_classes", 29)
 pretrained      = get("model", "pretrained", True)
 freeze_backbone = get("model", "freeze_backbone", False)
 
-# Checkpoint
-ckpt_best      = get("checkpoint", "save_best_only", True)
-ckpt_last      = get("checkpoint", "save_last", True)
-ckpt_freq      = get("checkpoint", "checkpoint_frequency", 5)
-ckpt_dir       = get("checkpoint", "checkpoint_dir", "saved_models/mobilenetv3_asl")
+# Checkpointing (Experiment Manager)
+ckpt_best      = get("checkpointing", "save_best_only", True)
+ckpt_last      = get("checkpointing", "save_last", True)
+ckpt_freq      = get("checkpointing", "checkpoint_frequency", 5)
+ckpt_base_dir  = get("checkpointing", "base_dir", "saved_models/static")
+ckpt_resume_id = get("checkpointing", "resume_experiment_id", None)
 
 # Logging
 tb_enabled  = get("logging", "tensorboard_enabled", True)
@@ -389,7 +390,7 @@ print("=" * 60)
 ok(f"gradient_clipping: {gradient_clipping}  (torch.nn.utils.clip_grad_norm_ ready)")
 ok(f"early_stopping_patience: {early_stop_patience}  (EarlyStopping callback ready)")
 ok(f"epochs: {epochs}  (training loop config ready)")
-ok(f"checkpoint_dir: {ckpt_dir}  (CheckpointManager config ready)")
+ok(f"checkpoint_base_dir: {ckpt_base_dir}  (ExperimentManager config ready)")
 ok(f"tensorboard_dir: {tb_dir}  (SummaryWriter config ready)")
 ok(f"log_interval: {log_interval}  (per-batch logging config ready)")
 ok(f"save_training_history: {save_history}  (CSV history config ready)")
@@ -406,9 +407,10 @@ INFO_ONLY_KEYS = [
     "image.interpolation",       # used by dataset loader, not training loop directly
     "augmentation.random_erasing",  # disabled — not yet wired to torchvision transforms
     "model.freeze_backbone",     # supported by design but applied in training loop
-    "checkpoint.save_best_only",
-    "checkpoint.save_last",
-    "checkpoint.checkpoint_frequency",
+    "checkpointing.save_best_only",
+    "checkpointing.save_last",
+    "checkpointing.checkpoint_frequency",
+    "checkpointing.resume_experiment_id",
     "logging.save_training_history",
     "logging.history_file",
     "logging.tensorboard_enabled",

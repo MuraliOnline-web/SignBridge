@@ -13,7 +13,8 @@ from sklearn.metrics import classification_report
 import os
 
 from signbridge.logger import setup_logger
-from signbridge.training.callbacks import EarlyStopping, CheckpointManager
+from signbridge.training.callbacks import EarlyStopping
+from signbridge.training.experiment_manager import ExperimentManager
 from signbridge.training.metrics import MetricsCalculator
 from signbridge.evaluation.evaluator import evaluate_model
 from signbridge.evaluation.metrics import plot_confusion_matrix, plot_curves
@@ -40,7 +41,11 @@ def run_training_static(
     model_name: str,
     classes: list
 ):
-    """Executes the interactive static training loop with live terminal monitoring."""
+    """Executes the interactive static training loop with live terminal monitoring.
+    
+    Uses the ExperimentManager to create a unique experiment directory for
+    every training run, preventing checkpoint collisions between runs.
+    """
     
     # ---------------------------------------------------------
     # Configuration Setup
@@ -59,11 +64,25 @@ def run_training_static(
         min_delta=train_cfg.get("min_delta", 0.0)
     )
     
-    checkpoint_dir = Path(ckpt_cfg.get("save_dir", f"saved_models/static/{model_name}"))
-    checkpoint_manager = CheckpointManager(checkpoint_dir)
+    # ---------------------------------------------------------
+    # Experiment Manager — Unique Run Directory
+    # ---------------------------------------------------------
+    base_dir = Path(ckpt_cfg.get("base_dir", "saved_models/static"))
+    resume_id = ckpt_cfg.get("resume_experiment_id", None)
     
-    tb_dir = Path(log_cfg.get("tensorboard_dir", f"logs/tensorboard/{model_name}_{dataset_name}"))
-    tb_dir.mkdir(parents=True, exist_ok=True)
+    experiment = ExperimentManager(
+        base_dir=base_dir,
+        model_name=model_name,
+        resume_experiment_id=resume_id,
+    )
+    
+    checkpoint_manager = experiment.get_checkpoint_manager()
+    
+    # Save a frozen copy of the training config for reproducibility
+    experiment.save_config_snapshot(config)
+    
+    # TensorBoard — scoped inside the experiment directory
+    tb_dir = experiment.get_tensorboard_dir()
     writer = SummaryWriter(log_dir=str(tb_dir))
     
     use_amp = gen_cfg.get("mixed_precision", False) and device.type == "cuda"
@@ -73,18 +92,19 @@ def run_training_static(
     model_size_mb = total_params * 4 / (1024 ** 2)
 
     # ---------------------------------------------------------
-    # Resume Checkpoint Logic
+    # Resume Checkpoint Logic (scoped to experiment directory)
     # ---------------------------------------------------------
     start_epoch = 1
     best_val_acc = 0.0
     best_epoch = 0
-    last_model_path = checkpoint_dir / "last_model.pth"
 
     print("\n" + "="*60)
     print("TRAINING HEADER")
     print("="*60)
     print(f"Model: {model_name}")
     print(f"Dataset: {dataset_name}")
+    print(f"Experiment ID: {experiment.experiment_id}")
+    print(f"Experiment Dir: {experiment.experiment_dir}")
     print(f"Number of Classes: {len(classes)}")
     print(f"Epochs: {epochs}")
     print(f"Batch Size: {batch_size}")
@@ -99,9 +119,10 @@ def run_training_static(
     print(f"Trainable Parameters: {trainable_params:,}")
     print("-" * 60 + "\n")
 
-    if last_model_path.exists():
-        print(f"Loading checkpoint from {last_model_path}...")
-        checkpoint = torch.load(last_model_path, map_location=device)
+    # Resume only from last_model.pth WITHIN this experiment directory
+    if checkpoint_manager.checkpoint_exists("last_model.pth"):
+        print(f"Loading checkpoint from experiment '{experiment.experiment_id}'...")
+        checkpoint = checkpoint_manager.load_checkpoint("last_model.pth", map_location=device)
         model.load_state_dict(checkpoint["model_state"])
         optimizer.load_state_dict(checkpoint["optimizer_state"])
         scheduler.load_state_dict(checkpoint["scheduler_state"])
@@ -207,7 +228,8 @@ def run_training_static(
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict(),
             "val_acc": val_metrics["accuracy"],
-            "best_epoch": best_epoch
+            "best_epoch": best_epoch,
+            "experiment_id": experiment.experiment_id,
         }
         
         print("\n? Saving checkpoint...")
@@ -253,22 +275,36 @@ def run_training_static(
 
     writer.close()
     
+    # ---------------------------------------------------------
+    # Save history inside experiment directory
+    # ---------------------------------------------------------
+    experiment.save_history(history)
+    
     print("\nTraining Finished.")
     print("Loading Best Model for Final Evaluation...")
-    best_model_path = checkpoint_dir / "best_model.pth"
+    best_model_path = experiment.experiment_dir / "best_model.pth"
     if best_model_path.exists():
-        checkpoint = torch.load(best_model_path, map_location=device)
+        checkpoint = checkpoint_manager.load_checkpoint("best_model.pth", map_location=device)
         model.load_state_dict(checkpoint["model_state"])
         print(f"? Loaded best model from epoch {checkpoint['epoch']}")
     
     print("Evaluating Best Model on Test Set...")
     test_metrics, test_targets, test_preds = evaluate_model(model, test_loader, device, loss_fn)
     
-    # Generate charts
-    fig_dir = Path(f"outputs/figures/{model_name}_{dataset_name}")
+    # Save metrics inside experiment directory
+    experiment.save_metrics(test_metrics)
+    
+    # Generate charts inside experiment directory
+    fig_dir = experiment.experiment_dir / "figures"
     fig_dir.mkdir(parents=True, exist_ok=True)
     plot_confusion_matrix(test_targets, test_preds, classes, fig_dir)
     plot_curves(history, fig_dir)
+    
+    # Also generate in the shared outputs directory for global reporting
+    shared_fig_dir = Path(f"outputs/figures/{model_name}_{dataset_name}")
+    shared_fig_dir.mkdir(parents=True, exist_ok=True)
+    plot_confusion_matrix(test_targets, test_preds, classes, shared_fig_dir)
+    plot_curves(history, shared_fig_dir)
     
     clf_report = classification_report(test_targets, test_preds, labels=range(len(classes)), target_names=classes, zero_division=0)
     
@@ -288,6 +324,8 @@ def run_training_static(
     print("\n" + "="*60)
     print("TRAINING COMPLETION SUMMARY")
     print("="*60)
+    print(f"? Experiment ID: {experiment.experiment_id}")
+    print(f"? Experiment Dir: {experiment.experiment_dir}")
     print(f"? Best Epoch: {best_epoch}")
     print(f"? Best Validation Accuracy: {best_val_acc*100:.2f}%")
     print(f"? Test Accuracy: {test_metrics['accuracy']*100:.2f}%")
@@ -335,7 +373,9 @@ def run_training_static(
         "Training Report Path": str(report_dir / f"training_report_{model_name}.md"),
         "Training Date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "Git Commit SHA": os.popen("git rev-parse --short HEAD").read().strip() if os.path.exists(".git") else "N/A",
-        "Training Status": "Completed"
+        "Training Status": "Completed",
+        "Experiment ID": experiment.experiment_id,
+        "Experiment Directory": str(experiment.experiment_dir),
     })
     
     print("? training_summary.csv updated.")

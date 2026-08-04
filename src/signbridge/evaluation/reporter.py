@@ -22,7 +22,8 @@ class TrainingReporter:
             "Optimizer", "Scheduler", "Learning Rate", "Batch Size", 
             "Image Size", "Training Device", "Training Time", 
             "Average Epoch Time", "Checkpoint Path", "TensorBoard Log Path", 
-            "Training Report Path", "Training Date", "Git Commit SHA", "Training Status"
+            "Training Report Path", "Training Date", "Git Commit SHA", "Training Status",
+            "Experiment ID", "Experiment Directory"
         ]
         
     def append_record(self, record: Dict[str, Any]):

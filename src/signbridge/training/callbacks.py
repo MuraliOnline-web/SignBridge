@@ -34,3 +34,34 @@ class CheckpointManager:
         path = self.save_dir / filename
         torch.save(state, path)
         logger.info(f"Checkpoint saved: {path}")
+
+    def load_checkpoint(self, filename: str, map_location: str | torch.device = "cpu") -> dict:
+        """Load a checkpoint from the managed directory.
+
+        Args:
+            filename: Name of the checkpoint file (e.g., ``last_model.pth``).
+            map_location: Device to map tensors to during loading.
+
+        Returns:
+            dict: The loaded checkpoint state dictionary.
+
+        Raises:
+            FileNotFoundError: If the checkpoint file does not exist.
+        """
+        path = self.save_dir / filename
+        if not path.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {path}")
+        checkpoint = torch.load(path, map_location=map_location)
+        logger.info(f"Checkpoint loaded: {path}")
+        return checkpoint
+
+    def checkpoint_exists(self, filename: str) -> bool:
+        """Check whether a checkpoint file exists in the managed directory.
+
+        Args:
+            filename: Name of the checkpoint file.
+
+        Returns:
+            bool: True if the file exists.
+        """
+        return (self.save_dir / filename).exists()

@@ -98,13 +98,23 @@ model:
   freeze_backbone: false         # Fine-tune entire network (recommended for first experiment)
 
 # -----------------------------------------------------------------------------
-# Checkpoint / saving
+# Checkpointing — Experiment Manager
 # -----------------------------------------------------------------------------
-checkpoint:
+# The ExperimentManager automatically creates a unique directory for each run:
+#   {base_dir}/{model_name}/run_{YYYYMMDD_HHMMSS}/
+# This guarantees checkpoints from previous runs are NEVER overwritten.
+checkpointing:
   save_best_only: true           # Only persist model when val_accuracy improves
   save_last: true                # Also save the most recent epoch as a safety checkpoint
   checkpoint_frequency: 5        # Save a numbered checkpoint every N epochs (0 = disabled)
-  checkpoint_dir: "saved_models/mobilenetv3_asl"
+  # Base directory for model checkpoints.
+  # ExperimentManager will create: {base_dir}/{model_name}/run_{timestamp}/
+  base_dir: "saved_models/static"
+  # To resume a specific experiment, set this to the run ID.
+  # Example: "run_20260804_191500"
+  # Use "latest" to automatically resume the most recent run.
+  # Set to null or omit entirely for a fresh run.
+  resume_experiment_id: null
 
 # -----------------------------------------------------------------------------
 # Logging & TensorBoard
