@@ -16,7 +16,6 @@ from signbridge.logger import setup_logger
 from signbridge.training.callbacks import EarlyStopping
 from signbridge.training.experiment_manager import ExperimentManager
 from signbridge.training.metrics import MetricsCalculator
-from signbridge.evaluation.evaluator import evaluate_model
 from signbridge.evaluation.metrics import plot_confusion_matrix, plot_curves
 from signbridge.evaluation.reporter import TrainingReporter
 
@@ -50,6 +49,8 @@ def run_training_static(
     # ---------------------------------------------------------
     # Configuration Setup
     # ---------------------------------------------------------
+    from signbridge.evaluation.evaluator import evaluate_model
+
     train_cfg = config.get("training", {})
     ckpt_cfg = config.get("checkpointing", {})
     log_cfg = config.get("logging", {})
@@ -98,9 +99,9 @@ def run_training_static(
     best_val_acc = 0.0
     best_epoch = 0
 
-    print("\n" + "="*60)
+    print("\n" + "-"*60)
     print("TRAINING HEADER")
-    print("="*60)
+    print("-"*60)
     print(f"Model: {model_name}")
     print(f"Dataset: {dataset_name}")
     print(f"Experiment ID: {experiment.experiment_id}")
@@ -123,6 +124,7 @@ def run_training_static(
     if checkpoint_manager.checkpoint_exists("last_model.pth"):
         print(f"Loading checkpoint from experiment '{experiment.experiment_id}'...")
         checkpoint = checkpoint_manager.load_checkpoint("last_model.pth", map_location=device)
+        experiment.validate_checkpoint_safety(checkpoint)
         model.load_state_dict(checkpoint["model_state"])
         optimizer.load_state_dict(checkpoint["optimizer_state"])
         scheduler.load_state_dict(checkpoint["scheduler_state"])
@@ -224,6 +226,8 @@ def run_training_static(
         # Checkpointing
         state = {
             "epoch": epoch,
+            "model_name": model_name,
+            "dataset_name": dataset_name,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict(),
@@ -232,17 +236,17 @@ def run_training_static(
             "experiment_id": experiment.experiment_id,
         }
         
-        print("\n? Saving checkpoint...")
+        print("\n✓ Saving checkpoint...")
         if ckpt_cfg.get("save_last", True):
             checkpoint_manager.save_checkpoint(state, "last_model.pth")
-            print("? Last Checkpoint Saved")
+            print("✓ Last Checkpoint Saved")
             
         if val_metrics["accuracy"] > best_val_acc:
             best_val_acc = val_metrics["accuracy"]
             best_epoch = epoch
             if ckpt_cfg.get("save_best_only", True):
                 checkpoint_manager.save_checkpoint(state, "best_model.pth")
-                print("? Best Model Updated")
+                print("✓ Best Model Updated")
                 
         print(f"Best Validation Accuracy: {best_val_acc * 100:.2f}%")
         
@@ -263,12 +267,12 @@ def run_training_static(
         early_stopping(val_metrics["loss"])
         if early_stopping.early_stop:
             print(f"\nEarlyStopping Counter: {early_stopping.counter}")
-            print(f"EarlyStopping Triggered! Patience reached.")
+            print(f"✓ EarlyStopping Triggered")
             break
         else:
             patience_rem = early_stopping.patience - early_stopping.counter
             if early_stopping.counter == 0:
-                print("EarlyStopping Reset")
+                print("✓ EarlyStopping Reset")
             else:
                 print(f"EarlyStopping Counter: {early_stopping.counter} | Patience Remaining: {patience_rem}")
         print("-" * 60 + "\n")
@@ -286,7 +290,7 @@ def run_training_static(
     if best_model_path.exists():
         checkpoint = checkpoint_manager.load_checkpoint("best_model.pth", map_location=device)
         model.load_state_dict(checkpoint["model_state"])
-        print(f"? Loaded best model from epoch {checkpoint['epoch']}")
+        print(f"✓ Loaded best model from epoch {checkpoint['epoch']}")
     
     print("Evaluating Best Model on Test Set...")
     test_metrics, test_targets, test_preds = evaluate_model(model, test_loader, device, loss_fn)
@@ -324,21 +328,23 @@ def run_training_static(
     print("\n" + "="*60)
     print("TRAINING COMPLETION SUMMARY")
     print("="*60)
-    print(f"? Experiment ID: {experiment.experiment_id}")
-    print(f"? Experiment Dir: {experiment.experiment_dir}")
-    print(f"? Best Epoch: {best_epoch}")
-    print(f"? Best Validation Accuracy: {best_val_acc*100:.2f}%")
-    print(f"? Test Accuracy: {test_metrics['accuracy']*100:.2f}%")
-    print(f"? Precision: {test_metrics['precision']*100:.2f}%")
-    print(f"? Recall: {test_metrics['recall']*100:.2f}%")
-    print(f"? F1 Score: {test_metrics['f1_score']*100:.2f}%")
-    print(f"? Total Training Time: {total_time/3600:.2f}h")
-    print(f"? Model Size: {model_size_mb:.2f} MB")
-    print(f"? Number of Parameters: {total_params:,}")
-    print(f"? Checkpoint Location: {best_model_path}")
-    print(f"? TensorBoard Log Location: {tb_dir}")
-    print(f"? Report Location: {report_dir}")
+    print(f"✓ Experiment ID: {experiment.experiment_id}")
+    print(f"✓ Experiment Dir: {experiment.experiment_dir}")
+    print(f"✓ Best Epoch: {best_epoch}")
+    print(f"✓ Best Validation Accuracy: {best_val_acc*100:.2f}%")
+    print(f"✓ Test Accuracy: {test_metrics['accuracy']*100:.2f}%")
+    print(f"✓ Precision: {test_metrics['precision']*100:.2f}%")
+    print(f"✓ Recall: {test_metrics['recall']*100:.2f}%")
+    print(f"✓ F1 Score: {test_metrics['f1_score']*100:.2f}%")
+    print(f"✓ Total Training Time: {total_time/3600:.2f}h")
+    print(f"✓ Model Size: {model_size_mb:.2f} MB")
+    print(f"✓ Number of Parameters: {total_params:,}")
+    print(f"✓ Checkpoint Location: {best_model_path}")
+    print(f"✓ TensorBoard Log Location: {tb_dir}")
+    print(f"✓ Report Location: {report_dir}")
     print("="*60 + "\n")
+    
+    status_str = "Early Stopped" if (early_stopping and early_stopping.early_stop) else "Completed"
     
     reporter = TrainingReporter(output_dir=str(report_dir))
     reporter.append_record({
@@ -373,10 +379,12 @@ def run_training_static(
         "Training Report Path": str(report_dir / f"training_report_{model_name}.md"),
         "Training Date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "Git Commit SHA": os.popen("git rev-parse --short HEAD").read().strip() if os.path.exists(".git") else "N/A",
-        "Training Status": "Completed",
+        "Training Status": status_str,
         "Experiment ID": experiment.experiment_id,
         "Experiment Directory": str(experiment.experiment_dir),
     })
     
-    print("? training_summary.csv updated.")
-    print("? training_summary.md updated.")
+    print("✓ training_summary.csv updated.")
+    print("✓ training_summary.md updated.")
+    print("✓ experiment_registry.csv updated.")
+    print("✓ experiment_registry.md updated.")

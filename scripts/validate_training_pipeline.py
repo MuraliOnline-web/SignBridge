@@ -76,7 +76,7 @@ def info(msg: str) -> None:
 try:
     from signbridge.constants import CONFIG_DIR
     from signbridge.data.dataset import DataLoaderWrapper, StaticSignDataset
-    from signbridge.models.static.mobilenetv3 import MobileNetV3FeatureExtractor
+    from signbridge.models import ModelFactory
     from signbridge.training.losses import LossFactory
     from signbridge.training.optimizer import OptimizerFactory
     from signbridge.training.scheduler import SchedulerFactory
@@ -246,14 +246,15 @@ print("=" * 60)
 
 model = None
 try:
-    model = MobileNetV3FeatureExtractor(
+    model = ModelFactory.get_model(
+        model_name=model_name,
         num_classes=num_classes,
         pretrained=pretrained,
     )
     model = model.to(device)
     model.eval()
     param_count = sum(p.numel() for p in model.parameters())
-    ok(f"MobileNetV3FeatureExtractor initialized: num_classes={num_classes}, pretrained={pretrained}")
+    ok(f"ModelFactory ('{model_name}') initialized: num_classes={num_classes}, pretrained={pretrained}")
     ok(f"Total parameters: {param_count:,}")
     ok(f"Model moved to device: {device}")
 except Exception as exc:

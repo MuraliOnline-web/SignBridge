@@ -6,7 +6,7 @@
 # This file is read exclusively via signbridge.utils.config_utils.load_yaml_config.
 # Do NOT hardcode any of these values inside Python source files.
 #
-# Target experiment : Phase 3.2 – MobileNetV3 on ASL Alphabet (29 classes)
+# Target experiment : Phase 3.4 – ResNet50 on ASL Alphabet (29 classes)
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -14,7 +14,7 @@
 # -----------------------------------------------------------------------------
 general:
   project_name: "SignBridge"
-  experiment_name: "mobilenetv3_asl_baseline"
+  experiment_name: "auto"     # Dynamically generated as {model.name}_{dataset}_baseline
   random_seed: 42           # Fixed seed for reproducibility across runs
   # Device auto-detection order: cuda → mps → cpu
   # Override with "cuda", "mps", or "cpu" to force a specific device.
@@ -29,18 +29,17 @@ general:
   benchmark: false
 
 # -----------------------------------------------------------------------------
-# Training loop
+# Training
 # -----------------------------------------------------------------------------
 training:
-  epochs: 25                     # Conservative first run; extend after validation
-  learning_rate: 0.001           # Standard AdamW starting LR for transfer learning
-  optimizer: "adamw"             # AdamW: Adam + decoupled weight decay (superior to Adam for fine-tuning)
-  weight_decay: 0.0001           # L2 regularisation coefficient (decoupled in AdamW)
-  # momentum is only applicable when optimizer = "sgd"
-  momentum: 0.9
-  gradient_clipping: 1.0         # Max gradient norm; prevents exploding gradients
-  early_stopping_patience: 5    # Stop if val_loss does not improve for 5 consecutive epochs
-  label_smoothing: 0.1           # Reduces overconfidence; helps generalisation on imbalanced data
+  epochs: 35                     # Total number of training epochs
+  learning_rate: 0.001           # Initial learning rate
+  optimizer: "adamw"             # AdamW is robust for CNNs
+  weight_decay: 1e-4             # L2 regularization factor
+  momentum: 0.9                  # Momentum (if using SGD, ignored for AdamW)
+  gradient_clipping: 1.0         # Maximum gradient norm
+  early_stopping_patience: 10    # Epochs to wait for improvement before halting
+  label_smoothing: 0.1           # Soften targets slightly for regularization on imbalanced data
 
 # -----------------------------------------------------------------------------
 # Learning-rate scheduler
@@ -89,12 +88,12 @@ augmentation:
   random_erasing: false          # Disabled for first baseline run
 
 # -----------------------------------------------------------------------------
-# Model
+# Model architecture
 # -----------------------------------------------------------------------------
 model:
-  name: "mobilenetv3_small"      # Lightweight variant – fast convergence on alphabet datasets
-  num_classes: 29                # ASL Alphabet: 29 classes (A-Z + del + nothing + space)
-  pretrained: true               # Use ImageNet pretrained weights for transfer learning
+  name: "resnet50"               # Selected architecture (e.g., mobilenetv3_small, efficientnet_b0)
+  num_classes: 29                # A-Z + Space, Delete, Nothing
+  pretrained: true               # Initialize with ImageNet weights
   freeze_backbone: false         # Fine-tune entire network (recommended for first experiment)
 
 # -----------------------------------------------------------------------------
@@ -114,14 +113,14 @@ checkpointing:
   # Example: "run_20260804_191500"
   # Use "latest" to automatically resume the most recent run.
   # Set to null or omit entirely for a fresh run.
-  resume_experiment_id: null
+  resume_experiment_id: "run_20260804_225243"
 
 # -----------------------------------------------------------------------------
 # Logging & TensorBoard
 # -----------------------------------------------------------------------------
 logging:
   tensorboard_enabled: true
-  tensorboard_dir: "logs/tensorboard/mobilenetv3_asl"
+  tensorboard_dir: "auto"        # Dynamically derived from ExperimentManager run directory
   log_interval: 10               # Log training metrics every N batches
   save_training_history: true    # Persist loss/accuracy CSV alongside checkpoints
-  history_file: "outputs/reports/training_history_mobilenetv3_asl.csv"
+  history_file: "auto"           # Dynamically derived from model.name

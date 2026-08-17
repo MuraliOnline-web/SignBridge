@@ -127,9 +127,47 @@ class ExperimentManager:
         """Parent directory containing all runs for this model."""
         return self._model_dir
 
+    @property
+    def figures_dir(self) -> Path:
+        """Return path to figures directory inside the experiment directory."""
+        fig_dir = self._experiment_dir / "figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        return fig_dir
+
+    def get_experiment_name(self, dataset_name: str = "asl") -> str:
+        """Dynamically generate a standardized experiment name from model and dataset names."""
+        clean_ds = dataset_name.lower().replace(" ", "_")
+        clean_model = self._model_name.lower().replace("-", "_")
+        return f"{clean_model}_{clean_ds}_baseline"
+
     # -----------------------------------------------------------------
-    # Checkpoint Integration
+    # Checkpoint Integration & Resume Safety
     # -----------------------------------------------------------------
+
+    def validate_checkpoint_safety(self, checkpoint_data: Dict[str, Any]) -> bool:
+        """Verify checkpoint compatibility before resuming.
+
+        Args:
+            checkpoint_data: Loaded checkpoint dictionary.
+
+        Returns:
+            bool: True if checkpoint is safe to resume.
+
+        Raises:
+            ValueError: If architecture or metadata mismatch is detected.
+        """
+        ckpt_model = checkpoint_data.get("model_name")
+        if not ckpt_model:
+            raise ValueError(
+                f"Resume safety violation: Checkpoint is missing 'model_name' metadata "
+                f"and cannot be verified for model '{self._model_name}'!"
+            )
+        if ckpt_model.lower() != self._model_name.lower():
+            raise ValueError(
+                f"Resume safety violation: Checkpoint model '{ckpt_model}' does not "
+                f"match current experiment model '{self._model_name}'!"
+            )
+        return True
 
     def get_checkpoint_manager(self) -> CheckpointManager:
         """Return a CheckpointManager scoped to this experiment directory.
