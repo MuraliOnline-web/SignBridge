@@ -92,7 +92,7 @@ augmentation:
 # -----------------------------------------------------------------------------
 model:
   name: "resnet50"               # Selected architecture (e.g., mobilenetv3_small, efficientnet_b0)
-  num_classes: 29                # A-Z + Space, Delete, Nothing
+  num_classes: 26                # ISL Alphabet (A-Z)
   pretrained: true               # Initialize with ImageNet weights
   freeze_backbone: false         # Fine-tune entire network (recommended for first experiment)
 
