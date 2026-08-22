@@ -113,7 +113,7 @@ checkpointing:
   # Example: "run_20260804_191500"
   # Use "latest" to automatically resume the most recent run.
   # Set to null or omit entirely for a fresh run.
-  resume_experiment_id: "run_20260804_225243"
+  resume_experiment_id: null
 
 # -----------------------------------------------------------------------------
 # Logging & TensorBoard

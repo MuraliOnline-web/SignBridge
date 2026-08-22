@@ -13,4 +13,4 @@ from .cache import LandmarkCache
 
 from .visualization import DatasetVisualizer
 
-from .dataset import StaticSignDataset, DynamicSignDataset, DataLoaderWrapper
+from .dataset import StaticSignDataset, DynamicSignDataset, DataLoaderWrapper, load_dataset_by_name

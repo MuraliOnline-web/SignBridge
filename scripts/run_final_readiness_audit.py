@@ -165,17 +165,17 @@ def perform_audit():
     print("-" * 70)
     all_passed = True
     for item, status in audit_results.items():
-        symbol = "✓" if "PASS" in status else "❌"
-        print(f" {symbol} {item:<30}: {status}")
+        symbol = "[PASS]" if "PASS" in status else "[FAIL]"
+        print(f" {symbol:<8} {item:<30}: {status}")
         if "FAIL" in status:
             all_passed = False
     print("-" * 70)
 
     if all_passed:
-        print("\n✅ All 18 readiness checks passed with zero warnings.")
+        print("\n[OK] All 18 readiness checks passed with zero warnings.")
         print("\nRESNET50 TRAINING READY\n")
     else:
-        print("\n❌ Audit failed. Fix identified issues before training.")
+        print("\n[FAIL] Audit failed. Fix identified issues before training.")
         sys.exit(1)
 
 if __name__ == "__main__":

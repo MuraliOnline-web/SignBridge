@@ -764,3 +764,50 @@ class DataLoaderWrapper:
 
         return train_loader, val_loader, test_loader
 
+
+def load_dataset_by_name(
+    dataset_name: str,
+    image_size: Tuple[int, int],
+    training: bool = True
+) -> StaticSignDataset:
+    """Loads a StaticSignDataset by configuration key (e.g. 'asl', 'isl_alphabet').
+
+    Reads paths, split manifests, and class properties from configs/dataset.yaml.
+    """
+    cfg = _get_dataset_config()
+    if dataset_name not in cfg:
+        supported = [k for k, v in cfg.items() if isinstance(v, dict) and "path" in v]
+        raise ValueError(
+            f"Unknown dataset name '{dataset_name}'. "
+            f"Supported configuration keys: {supported}"
+        )
+
+    ds_cfg = cfg[dataset_name]
+    path_str = ds_cfg.get("path")
+    if not path_str:
+        raise ValueError(f"Dataset '{dataset_name}' config is missing 'path' property.")
+
+    path = Path(path_str)
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Dataset directory for '{dataset_name}' not found at: {path}"
+        )
+
+    split_file = ds_cfg.get("split_file")
+    if split_file:
+        split_file = Path(split_file)
+        if not split_file.is_absolute():
+            split_file = CONFIG_DIR.parent / split_file
+
+    classes = ds_cfg.get("classes")
+    exclude_classes = ds_cfg.get("exclude_classes")
+
+    return StaticSignDataset(
+        root_dir=path,
+        split_file=split_file,
+        split=None,
+        training=training,
+        image_size=image_size,
+        classes=classes,
+        exclude_classes=exclude_classes,
+    )

@@ -11,9 +11,10 @@ import logging
 from pathlib import Path
 import torch
 
+import argparse
 from signbridge.constants import CONFIG_DIR
 from signbridge.utils.config_utils import load_yaml_config
-from signbridge.data.dataset import StaticSignDataset, DataLoaderWrapper
+from signbridge.data import StaticSignDataset, DataLoaderWrapper, load_dataset_by_name
 from signbridge.models import ModelFactory
 from signbridge.training import run_training_static
 from signbridge.training.optimizer import OptimizerFactory
@@ -24,10 +25,19 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s | %(name)s | %(mes
 logger = logging.getLogger("run_training")
 
 def main():
+    parser = argparse.ArgumentParser(description="SignBridge Training Entry Point")
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="asl",
+        choices=["asl", "isl_alphabet"],
+        help="Dataset to train on ('asl' or 'isl_alphabet'). Default is 'asl'."
+    )
+    args = parser.parse_args()
+
     logger.info("Loading training configuration from configs/training.yaml...")
     try:
         config = load_yaml_config(CONFIG_DIR / "training.yaml")
-        dataset_cfg = load_yaml_config(CONFIG_DIR / "dataset.yaml")
     except Exception as e:
         logger.error("Failed to load configuration files: %s", e)
         sys.exit(1)
@@ -36,12 +46,20 @@ def main():
     num_classes = config.get("model", {}).get("num_classes", 29)
     pretrained = config.get("model", {}).get("pretrained", True)
     
-    asl_path = Path(dataset_cfg["asl"]["path"])
     img_size = config.get("image", {}).get("image_size", 224)
 
-    logger.info("Loading ASL Alphabet dataset from %s...", asl_path)
-    dataset = StaticSignDataset(asl_path, training=True, image_size=(img_size, img_size))
+    logger.info("Loading dataset '%s'...", args.dataset)
+    dataset = load_dataset_by_name(args.dataset, image_size=(img_size, img_size), training=True)
     
+    # Validate dataset-model class-count alignment
+    if len(dataset.classes) != num_classes:
+        logger.error(
+            "Dataset-Model Class Mismatch: The selected dataset '%s' has %d classes, "
+            "but the model configuration expects %d classes. Please check configs/training.yaml.",
+            args.dataset, len(dataset.classes), num_classes
+        )
+        sys.exit(1)
+
     train_loader, val_loader, test_loader = DataLoaderWrapper.get_loaders(
         dataset, 
         batch_size=config["dataloader"]["batch_size"], 
@@ -67,6 +85,12 @@ def main():
     scheduler = SchedulerFactory.get_scheduler(optimizer, config["scheduler"])
     loss_fn = LossFactory.get_loss("crossentropy", config["training"])
 
+    dataset_name_map = {
+        "asl": "ASL Alphabet",
+        "isl_alphabet": "ISL Alphabet"
+    }
+    dataset_display_name = dataset_name_map.get(args.dataset, args.dataset)
+
     logger.info("Launching Static Training Pipeline for %s...", model_name)
     run_training_static(
         model=model,
@@ -78,7 +102,7 @@ def main():
         loss_fn=loss_fn,
         device=device,
         config=config,
-        dataset_name="ASL Alphabet",
+        dataset_name=dataset_display_name,
         model_name=model_name,
         classes=dataset.classes
     )
